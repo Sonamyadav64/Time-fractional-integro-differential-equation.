@@ -1,0 +1,108 @@
+import numpy as np
+from scipy.linalg import solve
+import itertools
+
+def solve_fractional_cn(Nintervals, alpha, beta, Nx=64):
+    L, T = 1.0, 1.0
+    h = L / Nx
+    tau = T / Nintervals
+
+    # Adjusting coefficients based on the current alpha and beta
+    # These are typically derived from the specific numerical scheme consistency requirements
+    c0 = (1 - alpha) / 2
+    d0 = 0.5
+
+    size = Nx - 1
+
+    # Spatial Discretization
+    main_diag = 2 * np.ones(size)
+    off_diag = -1 * np.ones(size - 1)
+    Ah = (1 / h**2) * (np.diag(main_diag) + np.diag(off_diag, 1) + np.diag(off_diag, -1))
+
+    # --- RECURSIVE WEIGHT CALCULATION ---
+    g = np.zeros(Nintervals + 1)
+    aRL = np.zeros(Nintervals + 1)
+    omega = np.zeros(Nintervals + 1)
+
+    g[0] = 1.0
+    aRL[0] = 1.0
+    for j in range(1, Nintervals + 1):
+        g[j] = g[j-1] * (j - 1 - alpha) / j
+        aRL[j] = aRL[j-1] * (j - 1 + beta) / j
+
+    omega[0] = (2 - beta) / 2 * aRL[0]
+    for j in range(1, Nintervals + 1):
+        omega[j] = (2 - beta) / 2 * aRL[j] + (beta / 2) * aRL[j-1]
+
+    # Initialization
+    inner_x = np.linspace(0, L, Nx + 1)[1:-1]
+    u0_vals = inner_x * (1 - inner_x)
+    V = np.zeros((Nintervals + 1, size))
+    Ah_u0 = Ah @ u0_vals
+    Id = np.eye(size)
+
+    # Coefficient of V[n] in the LHS
+    lhs_matrix = (tau**(-alpha) * g[0]) * Id + (1 - alpha/2) * Ah + (tau**beta * (1 - alpha/2) * omega[0]) * Ah
+
+    for n in range(1, Nintervals + 1):
+        rhs = -Ah_u0
+
+        # Fractional Integral of u0 history
+        sum_omega_u0 = (1 - alpha/2) * np.sum(omega[:n])
+        if n > 1:
+            sum_omega_u0 += (alpha/2) * np.sum(omega[:n-1])
+        rhs -= (tau**beta * sum_omega_u0) * Ah_u0
+
+        # Caputo History Sum
+        caputo_hist = np.zeros(size)
+        for j in range(1, n):
+            caputo_hist += g[n-j] * V[j]
+        rhs -= tau**(-alpha) * caputo_hist
+
+        # WSGL History Sum
+        rl_hist = np.zeros(size)
+        for j in range(1, n):
+            rl_hist += (1 - alpha/2) * omega[n-j] * (Ah @ V[j])
+            if n > 1 and (n-j-1) >= 0:
+                rl_hist += (alpha/2) * omega[n-j-1] * (Ah @ V[j])
+        rhs -= tau**beta * rl_hist
+
+        rhs -= (alpha/2) * (Ah @ V[n-1])
+
+        # Corrections
+        if n == 1:
+            rhs += c0 * (-Ah_u0)
+        rhs -= tau**beta * d0 * omega[n-1] * Ah_u0
+
+        V[n] = solve(lhs_matrix, rhs)
+
+    return V[Nintervals] + u0_vals
+
+# --- Multi-Parameter Execution ---
+alpha_list = [0.2, 0.4, 0.6, 0.8]
+beta_list = [0.1, 0.5, 0.9]
+powers = [5, 6, 7, 8]
+N_vals = [2**p for p in powers]
+
+print(f"{'Alpha':<6} | {'Beta':<6} | {'tau':>10} | {'Max Error':>15} | {'Rate':>10}")
+print("=" * 60)
+
+for alpha, beta in itertools.product(alpha_list, beta_list):
+    # Reference solution for specific alpha/beta pair
+    u_ref = solve_fractional_cn(2**11, alpha, beta)
+
+    errors = []
+    for i, N in enumerate(N_vals):
+        u_calc = solve_fractional_cn(N, alpha, beta)
+        error = np.max(np.abs(u_calc - u_ref))
+        errors.append(error)
+
+        if i == 0:
+            rate_str = "-"
+        else:
+            rate = np.log2(errors[i-1] / errors[i])
+            rate_str = f"{rate:.4f}"
+
+        tau_val = 1.0/N
+        print(f"{alpha:<6} | {beta:<6} | 2^-{powers[i]:<2}      | {error:.6e} | {rate_str}")
+    print("-" * 60)
